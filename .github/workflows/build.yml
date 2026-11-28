@@ -1,1 +1,72 @@
+name: Build APK
 
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Finds the Gradle project wherever it was uploaded:
+      # repo root, inside a sub-folder, or even as an uploaded .zip file.
+      - name: Locate project
+        id: loc
+        run: |
+          f=$(find . -name settings.gradle.kts -not -path './.git/*' -not -path './_unzipped/*' | head -1)
+          if [ -z "$f" ]; then
+            z=$(find . -maxdepth 3 -iname '*.zip' -not -path './.git/*' | sort | tail -1)
+            if [ -n "$z" ]; then
+              echo "Project not found, extracting $z"
+              mkdir -p _unzipped
+              unzip -q -o "$z" -d _unzipped
+              f=$(find _unzipped -name settings.gradle.kts | head -1)
+            fi
+          fi
+          if [ -z "$f" ]; then
+            echo "::error::settings.gradle.kts not found anywhere in the repo. Upload the project files (or the zip) to the repo."
+            exit 1
+          fi
+          d=$(dirname "$f")
+          echo "Project directory: $d"
+          echo "dir=$d" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+
+      - name: Download hand tracking model
+        working-directory: ${{ steps.loc.outputs.dir }}
+        run: |
+          mkdir -p app/src/main/assets
+          curl -fL --retry 3 -o app/src/main/assets/hand_landmarker.task \
+            https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task \
+            || echo "::warning::Could not download hand_landmarker.task (hand tracking will be off)"
+          ls -la app/src/main/assets || true
+
+      - name: Build debug APK
+        working-directory: ${{ steps.loc.outputs.dir }}
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orion-vr-apk
+          path: ${{ steps.loc.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish release (easy download from phone)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Build ${{ github.run_number }}
+          files: ${{ steps.loc.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
