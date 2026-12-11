@@ -1,5 +1,5 @@
 
-name: Build APK
+name: CART3R Build APK
 
 on:
   workflow_dispatch:
@@ -16,80 +16,72 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Locate Project
-        id: project
-        run: |
-          if [ -f "./gradlew" ]; then
-            echo "root=." >> "$GITHUB_OUTPUT"
-          elif [ -f "./app/gradlew" ]; then
-            echo "root=app" >> "$GITHUB_OUTPUT"
-          else
-            WRAPPER=$(find . -maxdepth 4 -name gradlew -type f | head -n 1)
-            if [ -z "$WRAPPER" ]; then
-              echo "ERROR: Gradle wrapper not found!"
-              exit 1
-            fi
-            echo "root=$(dirname "$WRAPPER")" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
-      - name: Grant Gradle Permission
+      - name: Locate Android Project
+        id: project
         run: |
-          chmod +x "${{ steps.project.outputs.root }}/gradlew"
+          FILE=$(find . -type f \
+            \( -name build.gradle -o -name build.gradle.kts \) \
+            ! -path '*/build/*' | head -n 1)
 
-      - name: Download Hand Tracking Model
-        run: |
-          echo "Checking project requirements..."
-          if [ -f "scripts/download-model.sh" ]; then
-            chmod +x scripts/download-model.sh
-            bash scripts/download-model.sh
-          elif [ -f "download-model.sh" ]; then
-            chmod +x download-model.sh
-            bash download-model.sh
-          else
-            echo "No model download script found. Skipping."
-          fi
-
-      - name: Build Debug APK
-        run: |
-          cd "${{ steps.project.outputs.root }}"
-          ./gradlew assembleDebug \
-            --no-daemon \
-            --stacktrace \
-            --warning-mode all
-
-      - name: Locate APK
-        if: success()
-        run: |
-          mkdir -p output
-          find . -type f \
-            -path "*/build/outputs/apk/*/*.apk" \
-            -exec cp {} output/ \;
-
-          if [ -z "$(ls -A output)" ]; then
-            echo "ERROR: APK not found!"
+          if [ -z "$FILE" ]; then
+            echo "ERROR: No build.gradle found!"
             exit 1
           fi
 
-      - name: Upload APK
+          DIR=$(dirname "$FILE")
+          echo "root=$DIR" >> "$GITHUB_OUTPUT"
+          echo "Found project: $DIR"
+
+      - name: Download Hand Tracking Model
+        run: |
+          if [ -f scripts/download-model.sh ]; then
+            bash scripts/download-model.sh
+          elif [ -f download-model.sh ]; then
+            bash download-model.sh
+          else
+            echo "No model script. Skipping."
+          fi
+
+      - name: Build APK
+        run: |
+          cd "${{ steps.project.outputs.root }}"
+
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug --stacktrace
+          else
+            gradle assembleDebug --stacktrace
+          fi
+
+      - name: Collect APK
         if: success()
+        run: |
+          mkdir -p output
+
+          find . -type f \
+            -path '*/build/outputs/apk/*/*.apk' \
+            -exec cp {} output/ \;
+
+          test -n "$(ls -A output)" || {
+            echo "APK not found!"
+            exit 1
+          }
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: CART3R-DEBUG-APK
+          name: CART3R-APK
           path: output/*.apk
           if-no-files-found: error
           retention-days: 14
-
-      - name: Build Failure Logs
-        if: failure()
-        run: |
-          echo "BUILD FAILED"
-          echo "Check the Build Debug APK step above."
